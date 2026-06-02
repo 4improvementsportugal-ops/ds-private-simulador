@@ -880,32 +880,15 @@ function calcularScore(){
   if(score > 10) score = 10;
   return score;
 }
-// Normaliza o telemóvel para formato internacional E.164 (+351...) que o GHL exige
-function formatPhonePT(v){
-  let d = digits(v);                       // só dígitos
-  if(!d) return '';
-  if(d.indexOf('00') === 0) d = d.slice(2); // 00351... -> 351...
-  if(d.indexOf('351') === 0) return '+' + d; // já tem indicativo PT
-  if(d.length === 9) return '+351' + d;      // número PT sem indicativo
-  return '+' + d;                            // outro país: assume que já traz indicativo
-}
 function enviarWebhook(){
   const score = calcularScore();
-  const telE164 = formatPhonePT(A.tel);
-  const nomePartes = (A.nome || '').trim().split(/\s+/);
   const payload = {
     timestamp: new Date().toISOString(),
     origem: 'DS Private — Simulador Troca de Casa',
     pagina_url: window.location.href,
-    // chaves padrão que o GoHighLevel reconhece e mapeia automaticamente:
-    name: A.nome,
-    first_name: nomePartes[0] || '',
-    last_name: nomePartes.slice(1).join(' '),
-    phone: telE164,
-    email: A.email,
-    // chaves descritivas (mantidas para leitura no payload):
     nome: A.nome,
-    telemovel: telE164,
+    telemovel: A.tel,
+    email: A.email,
     score_viabilidade: Number(score.toFixed(1)),
     procura_tipo: mapLabel('q1t', A.q1t),
     procura_tipologia: mapLabel('q1q', A.q1q),
@@ -939,26 +922,35 @@ function enviarWebhook(){
 function finalizar(){
   const score = calcularScore();
 
-  // 1) Dispara o evento Lead no pixel (browser) — boa prática + dedup com a CAPI
+  // 1) Guarda os dados PRIMEIRO (para a pagina de resultado)
+  try {
+    sessionStorage.setItem('ds_simulador', JSON.stringify({ A: A, score: score }));
+  } catch(e){ /* sessionStorage indisponivel — segue na mesma */ }
+
+  // 2) Envia o lead para o GoHighLevel (fetch keepalive sobrevive a navegacao)
+  enviarWebhook();
+
+  // 3) Dispara o evento Lead no pixel UMA unica vez (aqui, NAO no resultado.html)
+  //    eventID permite deduplicacao caso uses tambem a CAPI no futuro.
+  var eventId = 'lead-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
   if(typeof fbq === 'function'){
     fbq('track', 'Lead', {
       content_name: 'Simulador Troca de Casa',
       content_category: 'DS Private',
       value: Number(score.toFixed(1)),
       currency: 'EUR'
-    });
+    }, { eventID: eventId });
   }
 
-  // 2) Envia o lead para o GoHighLevel
-  enviarWebhook();
-
-  // 3) Guarda os dados para a página de resultado os mostrar
-  try {
-    sessionStorage.setItem('ds_simulador', JSON.stringify({ A: A, score: score }));
-  } catch(e){ /* sessionStorage indisponível — segue na mesma */ }
-
-  // 4) Redireciona para a página de resultado (URL própria p/ conversão por URL)
-  window.location.href = 'resultado.html';
+  // 4) So redireciona DEPOIS de dar tempo ao pixel para enviar o pedido.
+  //    Sem este atraso, o window.location cancela o pedido do Meta.
+  var jaFoi = false;
+  function irResultado(){
+    if(jaFoi) return;
+    jaFoi = true;
+    window.location.href = 'resultado.html';
+  }
+  setTimeout(irResultado, 800);
 }
 </script>
 </body>
