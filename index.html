@@ -462,6 +462,8 @@ body {
   to { opacity:1; transform: translateY(0); }
 }
 </style>
+<!-- Validação avançada de números (Google libphonenumber). Opcional: se falhar, a validação base mantém-se. -->
+<script src="https://cdn.jsdelivr.net/npm/libphonenumber-js@1/bundle/libphonenumber-js.min.js" defer></script>
 </head>
 <body>
 <!-- ─── HERO ─────────────────────────────── -->
@@ -657,6 +659,9 @@ body {
         <p class="step-hint">Deixe os seus dados para receber a análise personalizada</p>
       </div>
       <div class="cform">
+        <!-- Honeypot anti-bot: invisível para humanos; se for preenchido, é bot. -->
+        <input type="text" id="fWebsite" name="website" tabindex="-1" autocomplete="off" aria-hidden="true"
+               style="position:absolute;left:-9999px;top:-9999px;width:1px;height:1px;opacity:0;pointer-events:none">
         <div class="field vgroup" data-field="nome">
           <label class="field-label">Nome completo<span class="req-star">*</span></label>
           <input class="quiz-input" id="fNome" type="text" placeholder="O seu nome" oninput="A.nome=this.value; clearMark(this)">
@@ -700,11 +705,21 @@ const A = {
 };
 let step = 1;
 const totalSteps = 5;
+let quizStartTime = 0;           // anti-bot: marca quando o quiz começou
+const MIN_TEMPO_MS = 4000;       // submissões abaixo disto são consideradas bot
 function qs(id){ return document.getElementById(id); }
 function startQuiz(){
   qs('hero').style.display = 'none';
   qs('quiz').style.display = 'block';
+  quizStartTime = Date.now();
   window.scrollTo(0,0);
+}
+// Deteta bots: honeypot preenchido ou formulário submetido depressa demais.
+function pareceBot(){
+  const hp = qs('fWebsite');
+  if(hp && hp.value.trim() !== '') return true;
+  if(quizStartTime && (Date.now() - quizStartTime) < MIN_TEMPO_MS) return true;
+  return false;
 }
 function showStep(n){
   document.querySelectorAll('.step').forEach(s=>s.classList.remove('active','anim-in'));
@@ -722,6 +737,36 @@ function showStep(n){
 /* ── VALIDAÇÃO ─────────────────────────────── */
 function isEmail(v){ return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v); }
 function digits(v){ return (v||'').replace(/\D/g,''); }
+
+// Reduz o número PT a 9 dígitos (remove indicativo +351 / 00351).
+function telPT9(v){
+  let d = digits(v);
+  if(d.indexOf('00') === 0) d = d.slice(2);
+  if(d.indexOf('351') === 0) d = d.slice(3);
+  return d;
+}
+// Normaliza para E.164 (+351...) — formato que o GoHighLevel exige.
+function formatPhonePT(v){
+  const d = telPT9(v);
+  if(!d) return '';
+  return /^9\d{8}$/.test(d) ? '+351' + d : '+' + digits(v);
+}
+// Valida telemóveis PT e bloqueia números obviamente falsos.
+function isValidPhonePT(v){
+  const d = telPT9(v);
+  // telemóvel PT: 9 dígitos, começa por 9, 2.º dígito 1/2/3/6 (91,92,93,96)
+  if(!/^9[1236]\d{7}$/.test(d)) return false;
+  if(/^(\d)\1{8}$/.test(d)) return false;                 // todos iguais: 911111111
+  if(new Set(d.split('')).size < 3) return false;         // ex.: 919191919, 912121212
+  if('0123456789'.indexOf(d) !== -1 || '9876543210'.indexOf(d) !== -1) return false; // sequência
+  // validação avançada com libphonenumber-js, quando o script já carregou
+  try {
+    if(window.libphonenumber && typeof window.libphonenumber.isValidPhoneNumber === 'function'){
+      if(!window.libphonenumber.isValidPhoneNumber('+351' + d)) return false;
+    }
+  } catch(e){ /* lib indisponível — fica a validação base */ }
+  return true;
+}
 
 // Devolve a lista de campos em falta no passo atual.
 function getMissing(n){
@@ -746,7 +791,7 @@ function getMissing(n){
     if(!A.q4m) miss.push('q4m');
   } else if(n===5){
     if(!A.nome || !A.nome.trim()) miss.push('nome');
-    if(digits(A.tel).length < 9) miss.push('tel');
+    if(!isValidPhonePT(A.tel)) miss.push('tel');
     if(!isEmail(A.email)) miss.push('email');
   }
   return miss;
@@ -790,7 +835,7 @@ function goNext(){
     let msg = 'Responda a todas as perguntas para continuar.';
     if(step===5){
       if(miss.indexOf('email')>-1 && A.email && A.email.trim()) msg = 'Verifique o e-mail introduzido e preencha todos os campos.';
-      else if(miss.indexOf('tel')>-1 && A.tel && A.tel.trim()) msg = 'Indique um telemóvel válido e preencha todos os campos.';
+      else if(miss.indexOf('tel')>-1 && A.tel && A.tel.trim()) msg = 'Indique um telemóvel português válido (9 dígitos, começa por 9).';
       else msg = 'Preencha o nome, telemóvel e e-mail para receber a análise.';
     }
     showError(msg);
@@ -882,13 +927,21 @@ function calcularScore(){
 }
 function enviarWebhook(){
   const score = calcularScore();
+  const telE164 = formatPhonePT(A.tel);
+  const nomePartes = (A.nome || '').trim().split(/\s+/);
   const payload = {
     timestamp: new Date().toISOString(),
     origem: 'DS Private — Simulador Troca de Casa',
     pagina_url: window.location.href,
-    nome: A.nome,
-    telemovel: A.tel,
+    // chaves padrão que o GoHighLevel reconhece e mapeia automaticamente:
+    name: A.nome,
+    first_name: nomePartes[0] || '',
+    last_name: nomePartes.slice(1).join(' '),
+    phone: telE164,
     email: A.email,
+    // chaves descritivas (mantidas para leitura no payload):
+    nome: A.nome,
+    telemovel: telE164,
     score_viabilidade: Number(score.toFixed(1)),
     procura_tipo: mapLabel('q1t', A.q1t),
     procura_tipologia: mapLabel('q1q', A.q1q),
@@ -922,18 +975,21 @@ function enviarWebhook(){
 function finalizar(){
   const score = calcularScore();
 
+  // 0) Anti-bot: se for bot, segue para o resultado mas NÃO envia lead nem dispara Lead.
+  const ehBot = pareceBot();
+
   // 1) Guarda os dados PRIMEIRO (para a pagina de resultado)
   try {
     sessionStorage.setItem('ds_simulador', JSON.stringify({ A: A, score: score }));
   } catch(e){ /* sessionStorage indisponivel — segue na mesma */ }
 
   // 2) Envia o lead para o GoHighLevel (fetch keepalive sobrevive a navegacao)
-  enviarWebhook();
+  if(!ehBot) enviarWebhook();
 
   // 3) Dispara o evento Lead no pixel UMA unica vez (aqui, NAO no resultado.html)
   //    eventID permite deduplicacao caso uses tambem a CAPI no futuro.
   var eventId = 'lead-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8);
-  if(typeof fbq === 'function'){
+  if(!ehBot && typeof fbq === 'function'){
     fbq('track', 'Lead', {
       content_name: 'Simulador Troca de Casa',
       content_category: 'DS Private',
